@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>CryptoPlay · Block Miner</title>
+  <!-- Telegram Mini Apps SDK: gives window.Telegram.WebApp -->
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-bg-color, #0f1420);
+      --text: var(--tg-theme-text-color, #eef2f8);
+      --hint: var(--tg-theme-hint-color, #8a94a6);
+      --card: var(--tg-theme-secondary-bg-color, #1a2233);
+      --accent: var(--tg-theme-button-color, #f7a928);
+      --accent-text: var(--tg-theme-button-text-color, #1a1300);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    main { max-width: 420px; margin: 0 auto; padding: 18px 16px 90px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .sub { color: var(--hint); font-size: 14px; margin: 0 0 16px; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 16px; }
+    .stat { background: var(--card); border-radius: 14px; padding: 10px; text-align: center; }
+    .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+    .stat span { font-size: 12px; color: var(--hint); }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .block {
+      aspect-ratio: 1; border: 0; border-radius: 18px; background: var(--card); color: var(--text);
+      font-size: 40px; display: flex; align-items: center; justify-content: center;
+      transition: transform .08s, background .15s, box-shadow .15s; cursor: pointer;
+    }
+    .block:active { transform: scale(.94); }
+    .block.hot { background: radial-gradient(circle at 35% 30%, #ffd66b, #f7a928 60%, #c77800); box-shadow: 0 0 24px #f7a92888; }
+    .block.hit { background: #2fbf71; }
+    .block.miss { background: #d9534f55; }
+    .start { width: 100%; margin-top: 16px; padding: 14px; border: 0; border-radius: 14px; font-size: 16px; font-weight: 600;
+             background: var(--accent); color: var(--accent-text); cursor: pointer; }
+    .start[hidden] { display: none; }
+    .note { margin-top: 14px; font-size: 13px; color: var(--hint); line-height: 1.4; }
+    .result { margin-top: 16px; background: var(--card); border-radius: 14px; padding: 14px; text-align: center; }
+    .result[hidden] { display: none; }
+    .result b { font-size: 26px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>⛏ Block Miner</h1>
+  <p class="sub" id="hello">Tap the glowing ₿ blocks before they disappear!</p>
+
+  <div class="stats">
+    <div class="stat"><b id="time">20</b><span>seconds</span></div>
+    <div class="stat"><b id="score">0</b><span>blocks mined</span></div>
+    <div class="stat"><b id="reward">0</b><span>CPT reward</span></div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <button class="start" id="startBtn">▶ Start mining</button>
+
+  <div class="result" id="result" hidden>
+    <div>You mined</div>
+    <b id="finalScore">0</b>
+    <div class="note" id="claimNote">Press <b>“Claim reward”</b> below to send the result to the bot.</div>
+  </div>
+
+  <p class="note">Free game · max 40 CPT per run · 5 runs a day. CPT is a demo token without real value.</p>
+</main>
+
+<script>
+  const GAME_SECONDS = 20;
+  const MAX_REWARD = 40;
+  const tg = window.Telegram ? window.Telegram.WebApp : null;
+  const inTelegram = !!(tg && tg.initData);
+
+  const $ = (id) => document.getElementById(id);
+  const grid = $("grid");
+  const blocks = [];
+  let score = 0, timeLeft = GAME_SECONDS, hot = -1, running = false, spawnTimer = null, clockTimer = null;
+
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+    if (user) $("hello").textContent = `Good luck, ${user.first_name}! Tap the glowing ₿ blocks.`;
+  }
+
+  for (let i = 0; i < 9; i++) {
+    const b = document.createElement("button");
+    b.className = "block";
+    b.textContent = "";
+    b.addEventListener("click", () => tap(i));
+    grid.appendChild(b);
+    blocks.push(b);
+  }
+
+  function haptic(type) {
+    if (tg && tg.HapticFeedback) {
+      if (type === "ok") tg.HapticFeedback.impactOccurred("light");
+      else tg.HapticFeedback.notificationOccurred(type);
+    }
+  }
+
+  function render() {
+    $("time").textContent = timeLeft;
+    $("score").textContent = score;
+    $("reward").textContent = Math.min(score, MAX_REWARD);
+  }
+
+  function spawn() {
+    if (hot >= 0) { blocks[hot].classList.remove("hot"); blocks[hot].textContent = ""; }
+    let next;
+    do { next = Math.floor(Math.random() * 9); } while (next === hot);
+    hot = next;
+    blocks[hot].classList.add("hot");
+    blocks[hot].textContent = "₿";
+    // blocks appear faster as time goes on
+    const delay = 450 + 450 * (timeLeft / GAME_SECONDS);
+    spawnTimer = setTimeout(spawn, delay);
+  }
+
+  function flash(i, cls) {
+    blocks[i].classList.add(cls);
+    setTimeout(() => blocks[i].classList.remove(cls), 180);
+  }
+
+  function tap(i) {
+    if (!running) return;
+    if (i === hot) {
+      score++;
+      blocks[i].classList.remove("hot");
+      blocks[i].textContent = "";
+      hot = -1;
+      flash(i, "hit");
+      haptic("ok");
+      clearTimeout(spawnTimer);
+      spawnTimer = setTimeout(spawn, 150);
+    } else {
+      flash(i, "miss");
+      haptic("error");
+    }
+    render();
+  }
+
+  function start() {
+    score = 0; timeLeft = GAME_SECONDS; running = true;
+    $("startBtn").hidden = true;
+    $("result").hidden = true;
+    if (tg) tg.MainButton.hide();
+    render();
+    spawn();
+    clockTimer = setInterval(() => {
+      timeLeft--;
+      render();
+      if (timeLeft <= 0) finish();
+    }, 1000);
+  }
+
+  function finish() {
+    running = false;
+    clearInterval(clockTimer);
+    clearTimeout(spawnTimer);
+    if (hot >= 0) { blocks[hot].classList.remove("hot"); blocks[hot].textContent = ""; hot = -1; }
+    $("finalScore").textContent = `${score} blocks → ${Math.min(score, MAX_REWARD)} CPT`;
+    $("result").hidden = false;
+    $("startBtn").hidden = false;
+    $("startBtn").textContent = "🔁 Play again";
+    haptic("success");
+    if (inTelegram) {
+      tg.MainButton.setText(`Claim reward (${Math.min(score, MAX_REWARD)} CPT)`);
+      tg.MainButton.show();
+    } else {
+      $("claimNote").textContent = "Open this page from the bot in Telegram to claim the reward.";
+    }
+  }
+
+  // sendData() sends the result to the bot as a service message and closes the Mini App.
+  // It works only when the Mini App was opened from a reply-keyboard button.
+  if (tg) {
+    tg.MainButton.onClick(() => {
+      tg.sendData(JSON.stringify({ game: "miner", score: score }));
+    });
+  }
+
+  $("startBtn").addEventListener("click", start);
+  render();
+</script>
+</body>
+</html>
